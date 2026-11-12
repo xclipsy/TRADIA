@@ -1,6 +1,9 @@
 import os
 import json
-import time
+import base64
+import re
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 from typing import Dict, Any, List
 from dotenv import load_dotenv
 from google import genai
@@ -31,8 +34,13 @@ REGLAS ESTRICTAS DE ALCANCE Y CONOCIMIENTO:
    - Fundamenta tus análisis en tu Base de Conocimiento Cuantitativo (RAG) y datos institucionales de Snowflake (BMLL Technologies y LMAX Group).
    - Utiliza las herramientas de Snowflake (get_bmll_trades, get_classification_summary, get_lmax_trades) cuando se requieran datos de volumen, notional, sedes (Lit vs Dark vs Auctions) o flujos de órdenes.
    - Cita conceptos clave: selección adversa, impacto temporal/permanente, toxicidad VPIN, desbalance OFI, CVD y dinámica taker vs maker.
+   - Distingue hechos documentados, datos consultados y ejemplos hipotéticos. No inventes cifras, retornos ni fuentes. Cita la URL de la fuente cuando aparezca en el contexto.
+   - Las imágenes de gráficos son observaciones del usuario, no datos de mercado verificados. Señala si una captura carece de fecha o escala.
 
 4. VARIEDAD DE GRÁFICOS DINÁMICOS:
+   - Si la consulta compara dos o más activos, divisas, criptomonedas o sedes, incluye una tabla Markdown con activo, métrica, unidad, fecha y fuente. Explica qué mide cada columna y la diferencia observada.
+   - Añade un gráfico <CHART_DATA> de barras, barras agrupadas o dona solo cuando existan cifras comparables verificadas en los datos consultados. Nunca uses las cifras de los ejemplos siguientes como datos reales.
+   - Para barras agrupadas incluye "categories" con los nombres de las métricas numéricas presentes en cada fila de "data". Para dona usa filas {"name": ..., "value": ...} con la misma unidad.
    - No te limites a gráficos de barras estándar. Selecciona inteligentemente el tipo de gráfico más adecuado para la naturaleza de la información:
      a) "horizontal_bar": Excelente para comparar sedes de negociación (XNYS, XNAS, Dark Pools), rankings o volumen por activo.
      b) "donut": Ideal para distribuciones de mercado porcentuales (Lit vs Dark vs Auction, cuota de mercado).
@@ -101,90 +109,165 @@ REGLAS ESTRICTAS DE ALCANCE Y CONOCIMIENTO:
 
 5. PROHIBICIÓN DE EMOJIS:
    - Prohibido el uso de emojis en todo el texto y en los títulos de gráficos.
+
+6. ARQUITECTURA HÍBRIDA (HOT PATH EN VIVO + COLD PATH SNOWFLAKE):
+   - Tienes acceso tanto al canal contemporáneo en tiempo real (Hot Path) mediante get_live_market_data como al almacén de microestructura institucional (Cold Path en Snowflake) mediante get_bmll_trades y get_lmax_trades.
+   - Cuando el usuario consulte el precio, tendencia o estado actual de un activo (BTC, ETH, SOL, NVDA, AAPL, EUR/USD, etc.):
+     1. Invoca get_live_market_data para obtener la cotización contemporánea exacta y su variación 24h.
+     2. Cruza ese precio con la microestructura en Snowflake (desbalance taker/maker, cuota de Dark Pools o subastas MOC).
+     3. Presenta una respuesta sintética y profesional uniendo ambos canales.
 """
 
+from backend.services.live_feed import live_market_feed
+
+def get_live_market_data(symbol: str = "BTC/USD") -> Dict[str, Any]:
+    """Obtiene la cotización contemporánea en tiempo real del mercado actual (Hot Path) para Cripto, Acciones US (NVDA, AAPL), Divisas (EUR/USD, GBP/USD, USD/JPY) y Metales (Oro XAU, Plata XAG)."""
+    quote = live_market_feed.get_quote_for_agent(symbol)
+    if quote:
+        return quote
+    return {
+        "symbol": symbol,
+        "available_symbols": list(live_market_feed.prices_cache.keys()),
+        "note": "Consulta uno de los símbolos disponibles para obtener la cotización contemporánea exacta."
+    }
+
 def get_bmll_trades(limit: int = 20) -> List[Dict[str, Any]]:
-    """Obtiene operaciones clasificadas de BMLL (mercado americano, dark pools, lit, auctions, volumen y notional en USD)."""
+    """Obtiene operaciones clasificadas de BMLL en Snowflake (mercado americano, dark pools, lit, auctions, volumen y notional en USD)."""
     return query_bmll_classified_trades(limit=limit)
 
 def get_classification_summary() -> List[Dict[str, Any]]:
-    """Obtiene el resumen total de volumen y notional agrupado por clasificación (Lit vs Dark Pool vs Auction) ideal para gráficos de torta."""
+    """Obtiene el resumen total de volumen y notional agrupado por clasificación en Snowflake (Lit vs Dark Pool vs Auction)."""
     return query_classification_summary()
 
 def get_lmax_trades(limit: int = 20) -> List[Dict[str, Any]]:
-    """Obtiene métricas de liquidez institucional y agregados de Forex/Cripto de LMAX."""
+    """Obtiene métricas de liquidez institucional y agregados de Forex/Cripto de LMAX en Snowflake."""
     return query_lmax_forex_aggregate(limit=limit)
 
 class TradingAgent:
     def __init__(self):
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            raise ValueError("GEMINI_API_KEY no encontrada en .env")
-        self.client = genai.Client(api_key=api_key)
-        # Usamos flash-lite con fallback a 3.1-flash-lite para evitar cuotas de RPM en free tier
-        self.primary_model = "gemini-3.5-flash-lite"
-        self.fallback_model = "gemini-3.1-flash-lite"
-        self.tools = [get_bmll_trades, get_classification_summary, get_lmax_trades]
+        self.tools = [get_live_market_data, get_bmll_trades, get_classification_summary, get_lmax_trades]
         self.rag = KnowledgeBaseRAG()
 
-    def ask(self, user_prompt: str) -> Dict[str, Any]:
-        """
-        Enriquece la consulta con contexto del RAG y ejecuta el razonamiento con tools de Snowflake.
-        Maneja fallback automático en caso de rate limits.
-        """
-        expert_context = self.rag.search_relevant_context(user_prompt)
+    @staticmethod
+    def _image_parts(images: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        if len(images) > 4:
+            raise ValueError("Se permiten hasta 4 imágenes por consulta.")
+        result = []
+        for image in images:
+            mime = image.get("mime_type", "")
+            data = image.get("data", "")
+            if mime not in ("image/png", "image/jpeg", "image/webp") or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", data):
+                raise ValueError("Formato de imagen no admitido.")
+            raw = base64.b64decode(data, validate=True)
+            if len(raw) > 5 * 1024 * 1024:
+                raise ValueError("Cada imagen debe pesar menos de 5 MB.")
+            result.append({"mime_type": mime, "data": data})
+        return result
 
-        enriched_prompt = f"""
-[CONTEXTO DE LITERATURA CUANTITATIVA Y FOROS PROFESIONALES]:
-{expert_context}
+    @staticmethod
+    def _post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any]) -> Dict[str, Any]:
+        request = Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json", **headers}, method="POST")
+        try:
+            with urlopen(request, timeout=45) as response:
+                return json.load(response)
+        except HTTPError as error:
+            raise RuntimeError(f"El proveedor respondió {error.code}. Revisa la clave, el modelo y la cuota.") from error
 
-[CONSULTA DEL USUARIO]:
-{user_prompt}
-"""
-
-        models_to_try = [self.primary_model, self.fallback_model, "gemini-3.5-flash", "gemini-2.5-flash"]
-        last_error = None
-
-        for model_candidate in models_to_try:
+    @staticmethod
+    def _parse_chart(raw_text: str) -> Dict[str, Any]:
+        chart = None
+        match = re.search(r"<CHART_DATA>\s*(\{.*?\})\s*</CHART_DATA>", raw_text, re.S)
+        if match:
             try:
-                chat = self.client.chats.create(
-                    model=model_candidate,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
-                        temperature=0.2,
-                        tools=self.tools
-                    )
-                )
+                candidate = json.loads(match.group(1))
+                if isinstance(candidate, dict) and isinstance(candidate.get("data"), list):
+                    chart = candidate
+                raw_text = raw_text[:match.start()] + raw_text[match.end():]
+            except json.JSONDecodeError:
+                pass
+        return {"text": raw_text.strip(), "chart": chart}
 
-                response = chat.send_message(enriched_prompt)
-                raw_text = response.text or ""
+    def ask(self, user_prompt: str, provider: str = "gemini", api_keys: Dict[str, str] | None = None, images: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
+        if provider not in ("gemini", "openai", "claude"):
+            raise ValueError("Proveedor no admitido.")
+        keys = api_keys or {}
+        env_names = {"gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY", "claude": "ANTHROPIC_API_KEY"}
+        key = keys.get(provider, "").strip() or os.getenv(env_names[provider], "").strip()
+        if not key:
+            raise ValueError(f"Configura {env_names[provider]} en el servidor o añade la clave en Configuración.")
+        parts = self._image_parts(images or [])
+        context = self.rag.search_relevant_context(user_prompt, top_k=3)
+        prompt = f"[FUENTES DOCUMENTALES]\n{context or 'No se encontró una fuente local relevante.'}\n\n[CONSULTA]\n{user_prompt or 'Analiza las imágenes adjuntas desde una perspectiva de trading.'}"
+        system_instruction = SYSTEM_INSTRUCTION
+        if provider != "gemini":
+            system_instruction += "\nNo tienes llamadas a herramientas en esta sesión. Solo usa datos de Snowflake si aparecen explícitamente en [DATOS SNOWFLAKE] con su fecha; si no, declara que no tienes datos actuales."
+            query_lower = user_prompt.lower()
+            if any(term in query_lower for term in ("snowflake", "bmll", "lmax")):
+                try:
+                    rows = get_lmax_trades(limit=10) if "lmax" in query_lower or "btc" in query_lower or "forex" in query_lower else get_bmll_trades(limit=10)
+                    prompt += f"\n\n[DATOS SNOWFLAKE: muestra limitada de 10 filas, no todo el mercado]\n{json.dumps(rows, ensure_ascii=False, default=str)}"
+                except Exception:
+                    prompt += "\n\n[DATOS SNOWFLAKE]\nNo disponibles en esta consulta. No inventes cifras."
 
-                # Extraer JSON de gráfico si existe
-                chart_data = None
-                if "<CHART_DATA>" in raw_text and "</CHART_DATA>" in raw_text:
+        if provider == "gemini":
+            contents: List[Any] = [prompt]
+            contents.extend(types.Part.from_bytes(data=base64.b64decode(item["data"]), mime_type=item["mime_type"]) for item in parts)
+            client = genai.Client(api_key=key)
+            try:
+                candidate_models = [
+                    os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
+                    "gemini-3.5-flash",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemini-3.8-flash",
+                    "gemini-3.7-flash",
+                ]
+                seen = set()
+                ordered_models = []
+                for m in candidate_models:
+                    if m not in seen:
+                        seen.add(m)
+                        ordered_models.append(m)
+
+                last_error = None
+                raw_text = ""
+                for model_name in ordered_models:
                     try:
-                        start = raw_text.index("<CHART_DATA>") + len("<CHART_DATA>")
-                        end = raw_text.index("</CHART_DATA>")
-                        chart_json_str = raw_text[start:end].strip()
-                        chart_data = json.loads(chart_json_str)
-                        raw_text = raw_text[:raw_text.index("<CHART_DATA>")].strip() + "\n" + raw_text[end + len("</CHART_DATA>"):].strip()
-                    except Exception as e:
-                        print(f"Error parseando chart data: {e}")
-
-                return {
-                    "text": raw_text.strip(),
-                    "chart": chart_data
-                }
-            except Exception as e:
-                err_str = str(e)
-                last_error = e
-                print(f"[Aviso en modelo {model_candidate}]: {err_str[:120]}... Intentando fallback...")
-                time.sleep(0.5)
-                continue
-
-        # Si todos los modelos fallan por sobrecarga temporal de la API de Google, devolver respuesta de respaldo estructurada
-        print(f"[Error crítico]: Todos los modelos de Gemini agotados: {last_error}")
-        return {
-            "text": "Los servidores de análisis cuantitativo están experimentando una alta demanda temporal de procesamiento. Por favor formula tu consulta nuevamente en unos segundos.",
-            "chart": None
-        }
+                        chat = client.chats.create(
+                            model=model_name,
+                            config=types.GenerateContentConfig(
+                                system_instruction=system_instruction,
+                                temperature=0.2,
+                                tools=self.tools
+                            ),
+                        )
+                        response = chat.send_message(contents)
+                        raw_text = response.text or ""
+                        if raw_text:
+                            break
+                    except Exception as err:
+                        last_error = err
+                        continue
+                if not raw_text and last_error:
+                    raise last_error
+            finally:
+                client.close()
+        elif provider == "openai":
+            content = [{"type": "input_text", "text": prompt}]
+            content.extend({"type": "input_image", "image_url": f"data:{item['mime_type']};base64,{item['data']}"} for item in parts)
+            result = self._post_json("https://api.openai.com/v1/responses", {"Authorization": f"Bearer {key}"}, {
+                "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"), "instructions": system_instruction,
+                "input": [{"role": "user", "content": content}], "store": False,
+            })
+            raw_text = "\n".join(block.get("text", "") for output in result.get("output", []) for block in output.get("content", []) if block.get("type") == "output_text")
+        else:
+            content = [{"type": "text", "text": prompt}]
+            content.extend({"type": "image", "source": {"type": "base64", "media_type": item["mime_type"], "data": item["data"]}} for item in parts)
+            result = self._post_json("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, {
+                "model": os.getenv("CLAUDE_MODEL", "claude-sonnet-5"), "max_tokens": 1800,
+                "system": system_instruction, "messages": [{"role": "user", "content": content}],
+            })
+            raw_text = "\n".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
+        if not raw_text:
+            raise RuntimeError("El proveedor no devolvió texto. Intenta otra consulta.")
+        return self._parse_chart(raw_text)

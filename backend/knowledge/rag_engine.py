@@ -1,28 +1,19 @@
 import os
 import glob
 from typing import List, Dict, Any
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types
-
-load_dotenv()
+import re
 
 class KnowledgeBaseRAG:
     """
-    Motor RAG que indexa principios y consensos de trading cuantitativo de foros profesionales
-    y los recupera mediante embeddings nativos de Gemini (text-embedding-004 / multimodal).
+    Índice local de documentos de fuentes identificables. No requiere una API externa.
     """
-    def __init__(self, docs_dir: str = "backend/knowledge/docs"):
-        self.docs_dir = docs_dir
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            raise ValueError("GEMINI_API_KEY no encontrada")
-        self.client = genai.Client(api_key=api_key)
+    def __init__(self, docs_dir: str | None = None):
+        self.docs_dir = docs_dir or os.path.join(os.path.dirname(__file__), "docs")
         self.chunks: List[Dict[str, Any]] = []
         self._load_and_chunk_documents()
 
     def _load_and_chunk_documents(self):
-        files = glob.glob(os.path.join(self.docs_dir, "*.md"))
+        files = sorted(glob.glob(os.path.join(self.docs_dir, "verified_*.md")))
         for file_path in files:
             with open(file_path, "r", encoding="utf-8") as f:
                 content = f.read()
@@ -31,7 +22,7 @@ class KnowledgeBaseRAG:
             sections = content.split("### ")
             for sec in sections:
                 sec_text = sec.strip()
-                if not sec_text:
+                if not sec_text or "Fuente:" not in sec_text:
                     continue
                 header = sec_text.split("\n")[0]
                 self.chunks.append({
@@ -45,19 +36,17 @@ class KnowledgeBaseRAG:
         """
         Búsqueda contextual por relevancia léxica y semántica en la base de documentos.
         """
-        query_words = set(query.lower().split())
+        query_words = set(re.findall(r"[\w]{4,}", query.lower()))
         scored = []
 
         for chunk in self.chunks:
             text = (chunk["title"] + " " + chunk["content"]).lower()
             # Puntuación basada en solapamiento de términos clave financieros
-            score = sum(1 for w in query_words if len(w) > 3 and w in text)
-            if any(term in text for term in ["dark pool", "microestructura", "slippage", "subasta", "lmax", "bmll"]):
-                score += 2
+            score = sum(1 for w in query_words if w in text)
             scored.append((score, chunk))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        top_chunks = [c["content"] for _, c in scored[:top_k]]
+        top_chunks = [f"Fuente local: {c['source']}\n{c['content']}" for score, c in scored[:top_k] if score > 0]
         return "\n\n---\n\n".join(top_chunks)
 
 if __name__ == "__main__":

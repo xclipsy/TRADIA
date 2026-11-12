@@ -1,45 +1,92 @@
-# Configuración de Snowflake
-SNOWFLAKE_ACCOUNT=bnc54799.us-east-1
+# Configuración del Entorno y Credenciales (TRADIA)
+# Copia este archivo a .env y completa los valores requeridos: cp ".env example" .env
+
+# ==========================================
+# 1. Configuración del Servidor Backend
+# ==========================================
+PORT=8000
+HOST=0.0.0.0
+
+# ==========================================
+# 2. Proveedores de IA (Requiere al menos una clave)
+# ==========================================
+GEMINI_API_KEY=
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+
+# Modelos predeterminados (Opcionales)
+GEMINI_MODEL=gemini-2.5-flash
+OPENAI_MODEL=gpt-4.1-mini
+CLAUDE_MODEL=claude-sonnet-5
+
+# ==========================================
+# 3. Credenciales de Snowflake AI Data Cloud
+# ==========================================
+SNOWFLAKE_ACCOUNT=your-account.region
 SNOWFLAKE_USER=MCP_SERVICE_USER
-SNOWFLAKE_PASSWORD=4uNk5#A0-jf&
+SNOWFLAKE_PASSWORD=your-snowflake-password
 SNOWFLAKE_ROLE=TRADING_APP_ROLE
 SNOWFLAKE_WAREHOUSE=COMPUTE_WH
+
+# Base de datos propia para Hot Path Ingestion en tiempo real
+SNOWFLAKE_DATABASE=TRADIA_DB
+SNOWFLAKE_SCHEMA=MARKET_DATA
+
+# Bases de datos de Snowflake Marketplace (Cold Path Institucional)
 SNOWFLAKE_DB_BMLL=BMLL_DAILY_CLASSIFIED_TRADES
 SNOWFLAKE_DB_LMAX=TRADE_DATA
 
-# API de Google Gemini (Coloca tu clave aquí)
-GEMINI_API_KEY=
+# ==========================================
+# 4. Datasets Requeridos del Marketplace
+# ==========================================
+# Suscríbete gratuitamente a los siguientes datasets en Snowflake Marketplace:
+# 1. BMLL Daily Classified Trades:
+#    https://app.snowflake.com/marketplace/listing/GZTSZ2JD7IRXA/bmll-technologies-bmll-daily-classified-trades?search=Trading&secondaryRegions=%5B%22ALL%22%5D
+# 2. LMAX Group Trade Data:
+#    https://app.snowflake.com/marketplace/listing/GZTDZUQB45/lmax-group-trade-data?search=Trading&secondaryRegions=%5B%22ALL%22%5D
 
-
-# Tambien debes ir al MARKETPLACE para poder obtener los Datasets
-# Aca te dejo las URLS:
-#https://app.snowflake.com/marketplace/listing/GZTDZUQB45/lmax-group-trade-data?search=Trading&secondaryRegions=%5B%22ALL%22%5D
-#https://app.snowflake.com/marketplace/listing/GZTSZ2JD7IRXA/bmll-technologies-bmll-daily-classified-trades?search=Trading&secondaryRegions=%5B%22ALL%22%5D
-
-#Inyectalo en SNOWFLAKE en un .sql
-
-#-- 1. Crear el rol exclusivo para el Agente MCP
-#CREATE ROLE IF NOT EXISTS TRADING_APP_ROLE;
+# ==========================================
+# 5. Script SQL de Inicialización en Snowflake
+# ==========================================
+# Ejecuta el siguiente bloque en un Worksheet de Snowsight con el rol ACCOUNTADMIN:
 #
-#-- 2. Darle permiso para usar el Warehouse de computo
-#GRANT USAGE ON WAREHOUSE COMPUTE_WH TO ROLE TRADING_APP_ROLE;
+# USE ROLE ACCOUNTADMIN;
 #
-#-- 3. Darle permiso de lectura a las bases de datos del Marketplace
-#-- (Reemplaza con el nombre con el que se guardaron al pulsar 'Get')
-#GRANT IMPORTED PRIVILEGES ON DATABASE BMLL_DAILY_CLASSIFIED_TRADES TO ROLE TRADING_APP_ROLE;
-#GRANT IMPORTED PRIVILEGES ON DATABASE LMAX_GROUP_TRADE_DATA TO ROLE TRADING_APP_ROLE;
+# -- 1. Crear el rol de la aplicación
+# CREATE ROLE IF NOT EXISTS TRADING_APP_ROLE;
+# GRANT USAGE ON WAREHOUSE COMPUTE_WH TO ROLE TRADING_APP_ROLE;
 #
-#-- 4. (Opcional) Si tienes una base de datos propia para datos de S3:
-#-- GRANT USAGE ON DATABASE TRADING_DB TO ROLE TRADING_APP_ROLE;
-#-- GRANT USAGE ON SCHEMA TRADING_DB.PUBLIC TO ROLE TRADING_APP_ROLE;
-#-- GRANT SELECT ON ALL TABLES IN SCHEMA TRADING_DB.PUBLIC TO ROLE TRADING_APP_ROLE;
+# -- 2. Permisos sobre los Datasets del Marketplace
+# GRANT IMPORTED PRIVILEGES ON DATABASE BMLL_DAILY_CLASSIFIED_TRADES TO ROLE TRADING_APP_ROLE;
+# GRANT IMPORTED PRIVILEGES ON DATABASE TRADE_DATA TO ROLE TRADING_APP_ROLE;
 #
-#-- 5. Crear el usuario del Agente para las credenciales en el archivo .env
-#CREATE USER IF NOT EXISTS MCP_SERVICE_USER
-#    PASSWORD = 'TuPasswordSeguro123!'
-#    DEFAULT_ROLE = TRADING_APP_ROLE
-#    DEFAULT_WAREHOUSE = COMPUTE_WH
-#    MUST_CHANGE_PASSWORD = FALSE;
+# -- 3. Crear base de datos y esquema para Hot Path Ingestion
+# CREATE DATABASE IF NOT EXISTS TRADIA_DB;
+# CREATE SCHEMA IF NOT EXISTS TRADIA_DB.MARKET_DATA;
 #
-#-- 6. Asignar el rol al usuario
-#GRANT ROLE TRADING_APP_ROLE TO USER MCP_SERVICE_USER;
+# GRANT ALL ON DATABASE TRADIA_DB TO ROLE TRADING_APP_ROLE;
+# GRANT ALL ON ALL SCHEMAS IN DATABASE TRADIA_DB TO ROLE TRADING_APP_ROLE;
+#
+# -- 4. Crear tabla de ticks en tiempo real
+# CREATE TABLE IF NOT EXISTS TRADIA_DB.MARKET_DATA.REALTIME_MARKET_TICKS (
+#     TICK_ID VARCHAR(64) DEFAULT UUID_STRING(),
+#     EVENT_TIME TIMESTAMP_NTZ NOT NULL,
+#     SYMBOL VARCHAR(20) NOT NULL,
+#     EXCHANGE VARCHAR(20) NOT NULL,
+#     PRICE NUMBER(18, 6) NOT NULL,
+#     QUANTITY NUMBER(18, 6) NOT NULL,
+#     SIDE VARCHAR(4) NOT NULL, -- 'BUY' o 'SELL'
+#     NOTIONAL_USD NUMBER(18, 2)
+# );
+#
+# GRANT ALL ON ALL TABLES IN SCHEMA TRADIA_DB.MARKET_DATA TO ROLE TRADING_APP_ROLE;
+# GRANT ALL ON FUTURE TABLES IN SCHEMA TRADIA_DB.MARKET_DATA TO ROLE TRADING_APP_ROLE;
+#
+# -- 5. Crear usuario de servicio para el backend y MCP
+# CREATE USER IF NOT EXISTS MCP_SERVICE_USER
+#     PASSWORD = 'TuPasswordSeguro123!'
+#     DEFAULT_ROLE = TRADING_APP_ROLE
+#     DEFAULT_WAREHOUSE = COMPUTE_WH
+#     MUST_CHANGE_PASSWORD = FALSE;
+#
+# GRANT ROLE TRADING_APP_ROLE TO USER MCP_SERVICE_USER;

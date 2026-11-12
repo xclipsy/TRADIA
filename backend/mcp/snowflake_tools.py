@@ -66,6 +66,7 @@ def query_lmax_forex_aggregate(limit: int = 50) -> List[Dict[str, Any]]:
         query = f"""
         SELECT *
         FROM TRADE_DATA.MARKET_DATA.TRADE_DATA_AGGREGATE
+        ORDER BY DATETIME DESC
         LIMIT {limit};
         """
         cursor.execute(query)
@@ -74,6 +75,43 @@ def query_lmax_forex_aggregate(limit: int = 50) -> List[Dict[str, Any]]:
     finally:
         cursor.close()
         conn.close()
+
+def insert_realtime_ticks(ticks: List[Dict[str, Any]]) -> bool:
+    """
+    Inserta un lote de ticks contemporáneos en TRADIA_DB.MARKET_DATA.REALTIME_MARKET_TICKS si la tabla está disponible.
+    """
+    if not ticks:
+        return False
+    try:
+        conn = get_snowflake_connection()
+        cursor = conn.cursor()
+        sql = """
+        INSERT INTO TRADIA_DB.MARKET_DATA.REALTIME_MARKET_TICKS
+        (EVENT_TIME, SYMBOL, EXCHANGE, PRICE, QUANTITY, SIDE, NOTIONAL_USD)
+        VALUES (%s, %s, %s, %s, %s, %s, %s);
+        """
+        rows = [
+            (
+                t.get("as_of") or datetime.datetime.utcnow().isoformat(),
+                t.get("symbol"),
+                t.get("exchange", "LIVE_STREAM"),
+                t.get("price"),
+                t.get("quantity", 1.0),
+                t.get("side", "BUY"),
+                round(float(t.get("price", 0)) * float(t.get("quantity", 1.0)), 2)
+            )
+            for t in ticks
+            if t.get("price") is not None and t.get("symbol")
+        ]
+        if not rows:
+            return False
+        cursor.executemany(sql, rows)
+        conn.commit()
+        cursor.close()
+        conn.close()
+        return True
+    except Exception:
+        return False
 
 def query_classification_summary() -> List[Dict[str, Any]]:
     """

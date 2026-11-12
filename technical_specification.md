@@ -1,121 +1,99 @@
 # Documento Técnico de Arquitectura y Especificaciones
-## Plataforma de Trading Cuantitativo con Inteligencia Artificial, Snowflake MCP y Market Analytics
+## Plataforma TRADIA: Inteligencia Artificial Cuantitativa, Snowflake AI Data Cloud & Market Analytics
 
 ---
 
 ## 1. Visión General del Proyecto
 
-El objetivo del proyecto es construir una plataforma web de analítica de trading y finanzas cuantitativas. La plataforma integra:
-1. **Un Agente Inteligente (AI Copilot)** que se comunica mediante el protocolo **MCP (Model Context Protocol)** con **Snowflake** para extraer y sintetizar métricas de microestructura de mercado, flujos institucionales y datos de ejecución.
-2. **Una Base de Conocimientos Especializada (RAG)** alimentada de literatura cuantitativa, foros y comunidades de operadores profesionales e investigadores universitarios (QuantConnect, Quantopian, Elite Trader, arXiv).
-3. **Dashboards de Mercado en Tiempo Real**: Seguimiento de cotizaciones, criptomonedas y acciones mediante APIs financieras (Google Finance / Finnhub / CoinGecko).
-4. **Visualización Dinámica e Interactiva**: Generación de gráficos (barras, tortas, series de tiempo) renderizados en tiempo real dentro del chat o en paneles dedicados.
+TRADIA es una plataforma unificada de analítica financiera cuantitativa e investigación institucional. La solución combina:
+1. **Agente Inteligente (AI Copilot)**: Asistente conversacional con soporte multi-proveedor (Google Gemini, OpenAI, Anthropic Claude) capaz de emitir respuestas analíticas y construir gráficos visuales interactivos bajo demanda.
+2. **Capa de Conectividad con Snowflake (MCP)**: Conexión mediante el Model Context Protocol para ejecutar consultas SQL, inspeccionar catálogos jerárquicos y proyectar grafos de linaje de datos de extremo a extremo.
+3. **Pipeline Dual de Datos (Hot Path / Cold Path)**:
+   - *Hot Path*: Ingesta automatizada de micro-lotes de cotizaciones financieras contemporáneas hacia la tabla interna `TRADIA_DB.MARKET_DATA.REALTIME_MARKET_TICKS` y streaming al header web.
+   - *Cold Path*: Acceso directo por compartición segura de datos a los marketplaces institucionales de BMLL Technologies (ejecución L3 en renta variable estadounidense) y LMAX Group (profundidad de órdenes institucionales en FX y Cripto).
+4. **Base de Conocimiento Verificada (RAG)**: Motor de recuperación fundamentado en publicaciones y documentos oficiales de organismos reguladores y bolsas (SEC, FINRA, CFTC, CME Group, BIS), excluyendo afirmaciones especulativas de foros sin sustento.
+5. **Interfaz Web de Alto Rendimiento**: Arquitectura en Next.js (App Router y Turbopack) con renderizado acelerado por GPU vía Three.js (`Dither` wave shader), componentes translúcidos con `backdrop-blur` y animaciones fluidas con Framer Motion.
 
 ---
 
-## 2. Arquitectura del Sistema
+## 2. Arquitectura Global del Sistema
 
 ```mermaid
 flowchart TD
-    subgraph Frontend["Frontend Web (Next.js / React + Tailwind CSS)"]
-        UI_Chat["Panel Chat AI Copilot (Recharts/Chart.js)"]
-        UI_Market["Market Watch / Tickers (Google Finance API)"]
-        UI_Radar["Institutional Radar (BMLL / LMAX Views)"]
+    subgraph Client["Frontend Layer (Next.js 16 + React + Tailwind CSS)"]
+        UI_Header["Header con Ticker Suave a Derecha (Google Finance links)"]
+        UI_Copilot["Vista Agente IA (ThoughtLine + Dynamic Charts + Multi-modal)"]
+        UI_Market["Market Live Screener (Hot/Cold Path Asset Cards)"]
+        UI_Radar["Institutional Radar (Microestructura BMLL & LMAX)"]
+        UI_Manual["Manual Queries (Catalog Explorer, Preview, Lineage, Terminal SQL)"]
+        UI_Knowledge["Knowledge Base (Fuentes Primarias Reguladas)"]
     end
 
-    subgraph Backend_Agent["Capa de Inteligencia & Agente (FastAPI / Node.js)"]
-        Orchestrator["Orquestador de Agente / LLM API"]
-        RAG_Engine["Motor RAG (Cortex Search / Vector Store)"]
-        MCP_Client["Cliente MCP (Model Context Protocol)"]
+    subgraph Backend["Core de Servicios (FastAPI / Uvicorn)"]
+        Router_Chat["/api/chat - Orquestador Multi-LLM"]
+        Router_Snowflake["/api/snowflake - Catalog, Preview, Lineage, Execute SQL"]
+        Router_Market["/api/market - Live Feed Cache & Polling"]
+        Ingestion_Engine["Live Feed Daemon (Binance CLOB & Financial Ingestion)"]
+        RAG_Engine["Motor RAG Vectorial (verified_*.md Docs)"]
     end
 
-    subgraph MCP_Layer["Servidor MCP Snowflake"]
-        Tools_Def["Herramientas MCP (Consultas Parametrizadas SQL)"]
+    subgraph DataCloud["Snowflake AI Data Cloud"]
+        DB_Tradia["TRADIA_DB.MARKET_DATA (Hot Path Ingestion)"]
+        DB_BMLL["BMLL_DAILY_CLASSIFIED_TRADES (Lit vs Dark Pools, Auctions)"]
+        DB_LMAX["TRADE_DATA (LMAX Flow Profile, Spreads, Taker Buy/Sell)"]
     end
 
-    subgraph Data_Layer["Snowflake AI Data Cloud"]
-        Marketplace_BMLL["BMLL Daily Classified Trades (Equities)"]
-        Marketplace_LMAX["LMAX Group Trade Data (FX / Cripto)"]
-        External_Stage["External Stage S3 (Archivos Parquet / Precios)"]
-        Knowledge_Store["Vectores de Foros y Papers Cuantitativos"]
-    end
+    UI_Header <--> Router_Market
+    UI_Copilot <--> Router_Chat
+    UI_Market <--> Router_Market
+    UI_Radar <--> Router_Chat
+    UI_Manual <--> Router_Snowflake
+    UI_Knowledge <--> Router_Chat
 
-    UI_Chat <--> Orchestrator
-    UI_Market <--> External_Stage
-    UI_Radar <--> Orchestrator
-
-    Orchestrator <--> RAG_Engine
-    RAG_Engine <--> Knowledge_Store
-    Orchestrator <--> MCP_Client
-    MCP_Client <--> Tools_Def
-    Tools_Def <--> Marketplace_BMLL
-    Tools_Def <--> Marketplace_LMAX
-    Tools_Def <--> External_Stage
+    Router_Chat <--> RAG_Engine
+    Router_Chat <--> Router_Snowflake
+    Ingestion_Engine --> DB_Tradia
+    Router_Snowflake <--> DB_Tradia
+    Router_Snowflake <--> DB_BMLL
+    Router_Snowflake <--> DB_LMAX
 ```
 
 ---
 
-## 3. Componentes Principales
+## 3. Especificación de Módulos
 
-### 3.1. Frontend (Experiencia de Usuario)
-* **Framework**: Next.js 14+ (App Router), React, TypeScript.
-* **Estilos**: Tailwind CSS con paleta oscura institucional (*Dark Mode* tipo Bloomberg Terminal / TradingView) utilizando componentes de `shadcn/ui`.
-* **Motor de Gráficos**: Recharts o Chart.js para renderizado responsivo de gráficos de torta (distribución de flujos), barras (volumen comprador vs. vendedor) y líneas (tendencias/precios).
+### 3.1. Hot Path Ingestion Engine (`backend/services/live_feed.py`)
+- **Frecuencia**: Micro-lotes cada 10 segundos.
+- **Activos cubiertos**: Criptomonedas mayores (`BTC/USD`, `ETH/EUR`, `SOL/USD`), renta variable de alta capitalización (`NVDA`, `AAPL`, `MSFT`), pares de divisas G10 (`EUR/USD`, `GBP/USD`, `USD/JPY`) y metales (`XAU/USD`, `XAG/USD`).
+- **Almacenamiento**: Inserción parametrizada en `TRADIA_DB.MARKET_DATA.REALTIME_MARKET_TICKS` con `UUID_STRING()`, marcas temporales ISO y notional en USD.
 
-### 3.2. Capa del Agente & MCP (Model Context Protocol)
-* **Protocolo MCP**: El agente interactúa con Snowflake a través de herramientas estándar MCP expuestas por un servidor local/contenedor.
-* **Herramientas MCP Clave**:
-  * `get_daily_classified_trades(ticker, start_date, end_date)`: Recupera métricas agregadas de compras agresivas, ventas agresivas, operaciones en dark pools y lotes impares de BMLL.
-  * `get_lmax_execution_summary(symbol, interval)`: Recupera volúmenes institucionales y spreads de pares FX/Cripto de LMAX.
-  * `get_stage_market_data(ticker, days)`: Consulta datos crudos ingestados en S3 vía Snowflake External Tables.
-* **Salida Estructurada**: El modelo responde tanto con explicaciones en lenguaje natural como con especificaciones en JSON (`{ type: "pie" | "bar", data: [...] }`) que el frontend interpreta para pintar los gráficos automáticamente.
+### 3.2. Linaje Dinámico de Datos (`/api/snowflake/table-lineage`)
+El grafo de linaje se adapta a la topología del dataset seleccionado:
+1. **TRADIA_DB**:
+   - *Upstream*: `LIVE_MARKET_STREAM_INGESTION` (WebSocket / REST Producer de feeds en tiempo real).
+   - *Current Table*: `REALTIME_MARKET_TICKS` (Hot Path Internal Table particionada por `SYMBOL, EVENT_TIME`).
+   - *Downstream*: `TRADIA_COPILOT_MCP`, `MARKET_LIVE_SCREENER` y `TERMINAL_SQL_QUERY_SESSION`.
+2. **BMLL**:
+   - *Upstream*: `BMLL_INGESTION_FEED` (Marketplace Share) y `SNOWPIPE_STREAM`.
+   - *Current Table*: Tablas analíticas clasificadas (partición por `TRADE_DATE`).
+   - *Downstream*: `TRADIA_COPILOT_MCP`, `RADAR_LIQUIDITY_VIEW` y `TERMINAL_SQL_QUERY_SESSION`.
+3. **LMAX Trade Data**:
+   - *Upstream*: `LMAX_MARKET_DATA_FEED` (Order Flow Aggregate) y `TICK_AGGREGATOR`.
+   - *Current Table*: Agregados de volumen y spreads.
+   - *Downstream*: `TRADIA_COPILOT_MCP`, `AGGRESSOR_FLOW_RADAR` y `TERMINAL_SQL_QUERY_SESSION`.
 
-### 3.3. Base de Conocimiento y RAG Cuantitativo
-* **Propósito**: Garantizar respuestas con rigor institucional, evitando consejos genéricos o respuestas sin fundamento.
-* **Fuentes Seleccionadas**:
-  * Foros de trading cuantitativo e institucional: *QuantConnect Community*, *Quantopian Archives*, *Elite Trader*.
-  * Literatura académica: Secciones de Finanzas Cuantitativas de *arXiv* y *SSRN*.
-* **Almacenamiento e Inferencia**:
-  * Textos segmentados (*chunking*) semánticamente conservando la estructura `[Problema/Hipótesis] -> [Metodología/Solución/Riesgo]`.
-  * Indexación mediante embeddings vectoriales (Snowflake Cortex Search o base vectorial Chroma/Pinecone).
-
-### 3.4. Datasets y Almacenamiento en Snowflake
-1. **BMLL Daily Classified Trades (Snowflake Marketplace)**:
-   * Acceso inmediato a métricas pre-agregadas por día y por símbolo.
-   * Proporciona: `Aggressor Flag`, `Dark Pool Volume`, `Block Trades`, `Odd-lot Counts`.
-   * Rendimiento óptimo: Consultas SQL en milisegundos sin coste de procesamiento de terabytes tick-by-tick.
-2. **LMAX Group Trade Data (Snowflake Marketplace)**:
-   * Datos institucionales de libros y trades en divisas mayores (EUR/USD, GBP/USD) y criptoactivos institucionales.
-3. **Snowflake External Stage (AWS S3)**:
-   * Permite consultar archivos Parquet/CSV actualizados de forma periódica para alimentar la vista de precios y tickers en tiempo real.
+### 3.3. Interfaz de Usuario y Experiencia Visual (Next.js 16)
+- **Header Financiero Continuo**: Componente `MarketTicker.tsx` con animación `@keyframes header-marquee-right` (30-32s en ciclo infinito), enlaces directos a Google Finance y pausa reactiva al interactuar con el cursor.
+- **Transparencia Institucional**: Estilo glassmorphism sobre el lienzo interactivo Three.js (`Dither`), permitiendo visibilidad del patrón de ondas procedurales a través de paneles con opacidad reducida (`bg-slate-950/20` y `backdrop-blur-sm`).
+- **Terminal SQL Reactiva**: Consola emergente flotante con validación de sentencias de sólo lectura y accesos rápidos de un clic para consultas de muestra.
 
 ---
 
-## 4. Estructura de Vistas de la Aplicación
+## 4. Requisitos de Seguridad y Gobernanza
 
-### Vista 1: AI Copilot (Chat Cuantitativo e Interactivo)
-* **Interfaz de Chat conversacional**: Área de mensajes con streaming y soporte de markdown, fórmulas matemáticas (LaTeX) y bloques de código SQL.
-* **Widgets Gráficos Embebidos**:
-  * Gráfico de Torta: Proporción de volumen por tipo de ejecución (Dark Pool vs. Lit Exchanges vs. Bloques).
-  * Gráfico de Barras: Comparación de presión compradora vs. vendedora en los últimos 7/30 días.
-  * Tarjetas de KPI: Métricas clave como Slippage promedio, VWAP vs. Precio de Cierre.
-
-### Vista 2: Market Watch & Live Crypto/Equities
-* **Ticker Tape Superior**: Cinta continua con cotizaciones en vivo de los principales índices (S&P 500, NASDAQ) y criptomonedas (BTC, ETH, SOL).
-* **Grid de Activos**:
-  * Tarjetas con precio actual, variación porcentual 24h (colores semánticos verde/rojo) y mini sparklines.
-  * Filtro por categorías: Acciones de alta capitalización, Criptomonedas, Divisas.
-  * Botón de acción contextual: *"Analizar con AI Copilot"*, que transfiere el activo al chat con un prompt pre-armado.
-
-### Vista 3: Institutional Radar (Dashboard Snowflake)
-* **Panel de Métricas Institucionales**:
-  * Indicador de Participación en Mercados Oscuros (*Dark Pool Index*).
-  * Heatmap de correlación entre activos institucionales y dispersión de volatilidad.
-  * Resumen del flujo de órdenes de LMAX por zonas horarias (Londres, Nueva York, Tokio).
-
----
-
-## 5. Requisitos No Funcionales y Seguridad
-* **Latencia de Respuesta**: Consultas del agente resueltas en < 3 segundos gracias a la agregación previa en las tablas Daily de BMLL.
-* **Seguridad de Credenciales**: Uso de variables de entorno (`.env`) para claves de API de LLM y credenciales de acceso a Snowflake (Role, Warehouse, Database).
-* **Compatibilidad Multiplataforma**: Diseño responsivo adaptable a monitores ultra-wide (estaciones de trading) y laptops estándar.
+1. **Gestión de Credenciales**:
+   - Las claves de API de los modelos LLM introducidas en tiempo de ejecución permanecen en el estado volátil del navegador y nunca se almacenan en `localStorage`, cookies ni base de datos.
+2. **Principio de Mínimo Privilegio en Snowflake**:
+   - Rol `TRADING_APP_ROLE` con permisos limitados a `USAGE` en Warehouse (`COMPUTE_WH`), bases de datos (`TRADIA_DB`, `BMLL_DAILY_CLASSIFIED_TRADES`, `TRADE_DATA`) y esquemas correspondientes.
+3. **Validación de Sentencias SQL**:
+   - El endpoint `/api/snowflake/execute-sql` restringe las operaciones exclusivamente a instrucciones de lectura (`SELECT`, `SHOW`, `DESCRIBE`).

@@ -1,112 +1,35 @@
-# Plan de Implementación por Fases (Sprint de 5 Días)
-## Proyecto: Plataforma Web de Trading con IA Copilot & Snowflake MCP
+# Resumen de Implementación y Estado Técnico del Sistema
+## Proyecto: TRADIA (Trading & Snowflake Intelligence Platform)
 
-Este documento detalla la hoja de ruta técnica dividida en fases secuenciales para completar y validar el entregable en un plazo máximo de 5 días.
+Este documento registra el estado consolidado de la plataforma tras la finalización de los sprints de desarrollo e integración de datos.
 
 ---
 
-## Cronograma General de Fases
+## Estado Consolidado de Módulos
 
-| Día / Fase | Enfoque Principal | Entregables Clave |
+| Módulo / Componente | Estado | Descripción Funcional |
 | :--- | :--- | :--- |
-| **Fase 1 (Día 1)** | Entorno de Datos y Marketplace en Snowflake | Datasets montados, External Stage S3 configurado y credenciales validadas. |
-| **Fase 2 (Día 2)** | Capa MCP y Lógica del Agente | Servidor MCP operativo, tools parametrizadas y conexión con LLM API. |
-| **Fase 3 (Día 3)** | Base de Conocimiento RAG y Prompts | Dataset curado de foros/papers, embeddings generados y recuperación semántica. |
-| **Fase 4 (Día 4)** | Desarrollo Frontend (Vistas 1, 2 y 3) | Chat Copilot con gráficos dinámicos (Recharts), Market Watch y Dark Mode. |
-| **Fase 5 (Día 5)** | Integración End-to-End, Pruebas y Pulido | Flujo completo probado, validación de latencias y preparación de la demo. |
+| **Hot Path Ingestion (`live_feed.py`)** | Operativo | Micro-lotes de cotizaciones cada 10s persistidos en `TRADIA_DB.MARKET_DATA.REALTIME_MARKET_TICKS`. |
+| **Cold Path Snowflake Shares** | Operativo | Integración con BMLL (renta variable institucional) y LMAX (flujo de órdenes FX/Cripto). |
+| **Catalog Explorer & Data Preview** | Operativo | Exploración de la jerarquía Base de Datos > Esquema > Tabla con vista previa de las primeras 25 filas. |
+| **Grafo de Linaje de Datos (Lineage)** | Operativo | Reconstrucción dinámica del linaje al seleccionar tablas y actualización reactiva al ejecutar SQL. |
+| **Terminal SQL Flotante** | Operativo | Worksheet integrada para consultas `SELECT`, `SHOW` y `DESCRIBE` con accesos rápidos predefinidos. |
+| **AI Copilot Multimodal** | Operativo | Chat multi-proveedor (Gemini, OpenAI, Claude) con soporte de gráficos dinámicos y análisis de imágenes. |
+| **Header Financiero y Ticker** | Operativo | Desplazamiento continuo hacia la derecha con enlaces directos a Google Finance y pausa en hover. |
+| **RAG de Fuentes Verificadas** | Operativo | Base documental indexada con literatura oficial de SEC, FINRA, CFTC, CME Group y BIS. |
+| **Estilo Visual Glassmorphism** | Operativo | Integración con Three.js Dither Shader y fondos translúcidos en Header y Dashboards. |
 
 ---
 
-## Desglose Detallado de Fases
+## Hitos de Resolución Recientes
 
-### Fase 1: Configuración de Datos en Snowflake (Día 1)
-
-* **Objetivo**: Garantizar que los datos institucionales y de mercado estén disponibles para consulta SQL instantánea.
-* **Tareas a ejecutar**:
-  1. **Activación en Snowflake Marketplace**:
-     * Suscribirse a la prueba de **BMLL Daily Classified Trades**.
-     * Suscribirse a la prueba de **LMAX Group Trade Data**.
-     * Probar queries de validación en worksheets de Snowsight:
-       ```sql
-       -- Validación de BMLL Daily
-       SELECT symbol, trade_date, buyer_initiated_volume, seller_initiated_volume, dark_pool_volume
-       FROM BMLL_DAILY_CLASSIFIED_TRADES_SAMPLE
-       WHERE symbol = 'AAPL'
-       ORDER BY trade_date DESC LIMIT 10;
-       ```
-  2. **Configuración de External Stage S3**:
-     * Crear el Storage Integration o External Stage en Snowflake apuntando a bucket S3 público/privado con datos de precios recientes en formato Parquet/CSV.
-     * Crear vistas o tablas externas sobre el Stage para unificar la consulta.
-  3. **Configuración de Usuario y Roles**:
-     * Crear un usuario/rol de servicio con permisos de sólo lectura para las bases de datos de Marketplace y Stage (`TRADING_APP_ROLE`).
-
----
-
-### Fase 2: Servidor MCP y Conexión con Modelo de IA (Día 2)
-
-* **Objetivo**: Permitir que el agente de IA interactúe directamente con Snowflake a través de herramientas estándar MCP.
-* **Tareas a ejecutar**:
-  1. **Construcción del Servidor MCP**:
-     * Implementar servidor MCP en Python (FastAPI/MCP SDK) o TypeScript.
-     * Conexión a Snowflake mediante `snowflake-connector-python` o `snowflake-sdk`.
-  2. **Definición de Herramientas (MCP Tools)**:
-     * `get_daily_classified_trades(symbol: str, days: int)`: Devuelve compras/ventas y volúmenes dark pools.
-     * `get_asset_performance(symbol: str)`: Consulta histórico reciente en el Stage de S3.
-     * `get_forex_orderflow(pair: str)`: Devuelve la distribución de volumen y spreads de LMAX.
-  3. **Integración con LLM**:
-     * Conectar la API del LLM (Gemini / Anthropic / OpenAI) con function calling/tool calling enlazado a las herramientas del MCP.
-     * Definir el formato de salida estructurada: el modelo debe responder con texto explicativo + bloque JSON de visualización.
-
----
-
-### Fase 3: Base de Conocimiento RAG de Expertos (Día 3)
-
-* **Objetivo**: Dotar al agente de conocimiento especializado basado en foros de trading cuantitativo y literatura académica.
-* **Tareas a ejecutar**:
-  1. **Recolección y Curación de Información**:
-     * Consolidar un set curado de documentos/extractos de calidad:
-       * Discusiones de *QuantConnect* y *Quantopian* sobre microestructura, slippage y gestión de riesgo.
-       * Hilos técnicos de *Elite Trader* sobre comportamiento en Dark Pools y arbitraje.
-       * Papers de finanzas cuantitativas sobre volumen de agresores y flujo de órdenes.
-  2. **Indexación Vectorial**:
-     * Generar embeddings de los fragmentos de texto.
-     * Configurar el almacenamiento vectorial (mediante Snowflake Cortex Search o una base local ligera como Chroma/FAISS).
-  3. **Alineación del System Prompt**:
-     * Configurar las directivas del agente para que actúe como un analista cuantitativo institucional, priorizando la gestión de riesgo y el respaldo con datos reales de Snowflake.
-
----
-
-### Fase 4: Frontend y Visualizaciones Interactivas (Día 4)
-
-* **Objetivo**: Construir una interfaz moderna, oscura y profesional con tres vistas integradas.
-* **Tareas a ejecutar**:
-  1. **Inicialización del Proyecto Frontend**:
-     * Next.js 14 + Tailwind CSS + Lucide Icons + componentes `shadcn/ui`.
-     * Tema visual oscuro (*Dark Mode*) estilo estación de trading.
-  2. **Vista 1: Panel AI Copilot (Chat Interactivo)**:
-     * Interfaz de mensajes tipo chat con streaming.
-     * Parser dinámico de gráficos: componente que detecta bloques JSON del modelo y renderiza:
-       * **Gráfico de Barras (Recharts)**: Volumen comprador vs. vendedor.
-       * **Gráfico de Torta (Recharts)**: Proporción Dark Pools vs. Mercado Abierto vs. Bloques.
-  3. **Vista 2: Market Watch & Cripto**:
-     * Ticker horizontal animado con precios en tiempo real.
-     * Grid de tarjetas con criptos (BTC, ETH, SOL) y acciones líderes (AAPL, NVDA, TSLA) usando API de mercado (CoinGecko / Finnhub / Google Finance feed).
-     * Botón rápido para consultar el activo directamente en el AI Copilot.
-  4. **Vista 3: Institutional Radar**:
-     * Dashboard con métricas agregadas fijas obtenidas de las consultas de Snowflake.
-
----
-
-### Fase 5: Integración, Pruebas y Preparación de la Demo (Día 5)
-
-* **Objetivo**: Asegurar la robustez del sistema, tiempos de respuesta ágiles y experiencia de usuario fluida para la entrega.
-* **Tareas a ejecutar**:
-  1. **Pruebas End-to-End**:
-     * Validar el flujo completo: Pregunta del usuario $\rightarrow$ Inferencia LLM $\rightarrow$ Consulta MCP Snowflake $\rightarrow$ Recuperación RAG $\rightarrow$ Respuesta con gráfico renderizado.
-  2. **Optimización de Latencias**:
-     * Implementar caching de queries recurrentes para que los gráficos carguen de forma inmediata durante la demo.
-  3. **Preparación de Escenarios de Demostración**:
-     * Diseñar 3 o 4 casos de uso estrella para la presentación:
-       * *Caso 1*: "Analiza el flujo institucional de AAPL en los últimos 5 días y muéstrame el balance comprador vs vendedor en un gráfico de barras".
-       * *Caso 2*: "¿Qué porcentaje del volumen reciente de NVDA se operó en Dark Pools? Genera un gráfico de torta".
-       * *Caso 3*: "Explicación cuantitativa del impacto de los bloques institucionales según la literatura de foros profesionales".
+1. **Corrección de Runtime ReferenceError**:
+   - Se resolvió la invocación de `useEffect` en `MarketWatch.tsx` incorporando la importación explícita desde React.
+2. **Desplazamiento Suave hacia la Derecha en el Header**:
+   - Se reemplazó la animación previa por `@keyframes header-marquee-right` con aceleración por hardware (`will-change: transform`), eliminación de dependencias de tiempo excesivas y compatibilidad con directivas de accesibilidad.
+   - Cada cotización enlaza a su respectiva ficha en Google Finance.
+3. **Resolución de Overlapping en Linaje de Datos**:
+   - Se eliminó el botón flotante manual redundante de refresco, asegurando que la actualización ocurra automáticamente por reactividad de estado.
+   - Se aplicó ajuste de ancho a `max-w-5xl`, contención estricta con `overflow-hidden`, división multilínea de nombres largos de tablas (`break-words`) y margen inferior de 112px (`pb-28`) para evitar colisiones con la Terminal SQL flotante.
+4. **Calibración de Transparencia**:
+   - Ajuste de opacidad en el contenedor principal (`bg-slate-950/10`), sidebar (`bg-slate-950/15`), tarjetas de Institutional Radar (`bg-slate-950/20 backdrop-blur-sm`) y burbujas de chat para maximizar la visibilidad del shader de ondas Three.js.
